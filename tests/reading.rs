@@ -68,11 +68,19 @@ async fn marking_read_twice_keeps_the_first_time(app: Application) {
 
     let mut notification = taylor.notifications().first().await.unwrap().unwrap();
     notification.mark_as_read().await.unwrap();
-    let read_at = notification.read_at;
+    // As stored: the database keeps microseconds, and `laravel::now()` has nanoseconds on Linux...
+    let read_at = taylor
+        .notifications()
+        .first()
+        .await
+        .unwrap()
+        .unwrap()
+        .read_at;
     app.travel(1.hours());
     notification.mark_as_read().await.unwrap();
 
     let stored = taylor.notifications().first().await.unwrap().unwrap();
+    assert!(read_at.is_some());
     assert_eq!(stored.read_at, read_at);
 }
 
