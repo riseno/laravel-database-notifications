@@ -3,15 +3,16 @@
 use laravel::inertia::{self, IntoProp, Prop};
 use serde_json::{Value, json};
 
-use crate::{DatabaseNotification, HasDatabaseNotifications, Notifications};
+use crate::{HasDatabaseNotifications, Notifications};
 
 /// The bell of `notifiable`, as an Inertia prop: `null` for a guest, else
 ///
 /// ```json
-/// { "unread": 3, "items": [{ "id": "..", "type": "invoice-paid", "data": {..}, "read": false, "created_at": ".." }] }
+/// { "unread": 3, "items": [{ "id": "..", "type": "invoice-paid", "data": {..}, "read_at": null, "created_at": ".." }] }
 /// ```
 ///
-/// with the 10 newest items unless [`limit`](NotificationsProp::limit) says. Share it from
+/// with the 10 newest items, each a [`DatabaseNotification`](crate::DatabaseNotification)'s JSON,
+/// unless [`limit`](NotificationsProp::limit) says. Share it from
 /// `HandleInertiaRequests::share` for a user on the session guard:
 ///
 /// ```no_run
@@ -36,10 +37,10 @@ use crate::{DatabaseNotification, HasDatabaseNotifications, Notifications};
 /// ```
 ///
 /// It's lazy: a partial reload that leaves it out runs no query, and it's read after the handler,
-/// so a page that marks notifications read shows the new count. Where the notifications are is
-/// settled when it's called, so for a notifiable in each organization's database, whom `share`
-/// can't know since it runs before the route's middleware, call it from a route middleware after
-/// the organization's, with `inertia::share("notifications", ..)`.
+/// so a page that marks notifications read shows the new count. A member in each organization's
+/// database, whom `share` can't know since it runs before the route's middleware, gets theirs from
+/// a route middleware behind laravel-organization's `AuthenticateMember`, with
+/// `inertia::share("notifications", ..)`, which replaces the prop `share` gave.
 pub fn notifications<N: HasDatabaseNotifications>(notifiable: Option<&N>) -> NotificationsProp {
     NotificationsProp {
         notifications: notifiable.map(HasDatabaseNotifications::notifications),
@@ -70,25 +71,8 @@ impl IntoProp for NotificationsProp {
                 return Ok(Value::Null);
             };
             let unread = notifications.clone().unread().count().await?;
-            let items: Vec<Value> = notifications
-                .limit(self.limit)
-                .get()
-                .await?
-                .iter()
-                .map(item)
-                .collect();
+            let items = notifications.limit(self.limit).get().await?;
             Ok(json!({ "unread": unread, "items": items }))
         })
     }
-}
-
-/// One of the bell's items.
-fn item(notification: &DatabaseNotification) -> Value {
-    json!({
-        "id": notification.id,
-        "type": notification.kind,
-        "data": notification.data,
-        "read": notification.is_read(),
-        "created_at": notification.created_at,
-    })
 }

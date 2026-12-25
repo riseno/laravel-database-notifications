@@ -30,7 +30,8 @@ use crate::{DatabaseNotification, HasDatabaseNotifications};
 ///
 /// It's the model's morph name, such as `user`, and its key as text, as the `notifiable_type` and
 /// `notifiable_id` columns keep them. With the `organization` feature, it also says which database
-/// the rows are in, so a queued delivery writes where the sending code meant.
+/// the rows are in, from the model alone, so a queued delivery writes where the sending code meant,
+/// and `notification::fake()`'s assertions match wherever they run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recipient {
     pub(crate) notifiable_type: String,
@@ -43,9 +44,9 @@ pub struct Recipient {
 impl Recipient {
     /// The notifiable `model`. With the `organization` feature, a model whose
     /// [`IN_ORGANIZATION_DATABASE`](HasDatabaseNotifications::IN_ORGANIZATION_DATABASE) is `true`
-    /// has its rows in the current organization's database, the one it was read from; and one
-    /// whose constant is `false` but was read from an organization's database has none, so every
-    /// call through it fails.
+    /// has its rows in the database of the organization it was read in; and one whose constant is
+    /// `false` but was read from an organization's database has none, so every call through it
+    /// fails.
     ///
     /// ```no_run
     /// # use laravel_database_notifications::{HasDatabaseNotifications, Recipient};
@@ -77,30 +78,28 @@ impl Recipient {
     where
         F: IntoFuture<Output = laravel::Result<T>>,
     {
-        use laravel_organization::{Error, Organization, central};
+        use laravel_organization::{Organization, central};
 
         match &self.database {
             Place::Central => central(work).await,
             Place::Organization { id, read_from } => {
-                let organization = match Organization::current().filter(|current| current.id == *id)
-                {
+                // Inside an organization, a notifiable read in another is refused, as
+                // laravel-organization refuses a query through it; outside any, as on the
+                // queue's worker, it's the one it was read in...
+                let organization = match Organization::current() {
                     Some(current) => current,
                     None => central(|| Organization::find_or_fail(*id)).await?,
                 };
                 organization
                     .execute(|| async {
-                        // A model read in another organization's database is that organization's
-                        // notifiable, whose key is someone else's here, and one read from none
-                        // could be...
-                        if read_from.as_deref() != Some(&*db::manager().default_connection_name()) {
-                            let table = <DatabaseNotification as laravel::model::Model>::META.table;
-                            return Err(Error::NotInOrganizationDatabase { table }.into());
+                        if *db::manager().default_connection_name() != **read_from {
+                            return Err(not_in_organization_database());
                         }
                         work().await
                     })
                     .await
             }
-            Place::NoOrganization => Err(Error::NoCurrentOrganization.into()),
+            Place::NotInOrganizationDatabase => Err(not_in_organization_database()),
             Place::NotCentral { model, read_from } => Err(laravel::Error::msg(format!(
                 "`{model}` was read from the connection `{read_from}`, not the central database, so its notifications can't be the central ones, which another organization's `{model}` with its key would share: a model kept in each organization's database says so with `const IN_ORGANIZATION_DATABASE: bool = true`."
             ))),
@@ -116,7 +115,16 @@ impl Recipient {
     }
 }
 
-/// The database a recipient's notifications are in.
+/// laravel-organization's refusal of a query on the `notifications` table off the notifiable's
+/// organization's database.
+#[cfg(feature = "organization")]
+fn not_in_organization_database() -> laravel::Error {
+    let table = <DatabaseNotification as laravel::model::Model>::META.table;
+    laravel_organization::Error::NotInOrganizationDatabase { table }.into()
+}
+
+/// The database a recipient's notifications are in, as the model says: never the current
+/// organization, which the fake's assertions would see change.
 #[cfg(feature = "organization")]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,11 +132,11 @@ enum Place {
     /// The central one, from inside an organization too.
     #[default]
     Central,
-    /// Organization `id`'s, for a notifiable read from the connection `read_from`, when it was
-    /// read from one.
-    Organization { id: i64, read_from: Option<String> },
-    /// A notifiable in each organization's database, with none current: every call fails closed.
-    NoOrganization,
+    /// Organization `id`'s, for a notifiable read from its connection, `read_from`.
+    Organization { id: i64, read_from: String },
+    /// A notifiable in each organization's database, read from none, as one deserialized is, or
+    /// from a connection that's no organization's: every call fails closed.
+    NotInOrganizationDatabase,
     /// A central notifiable, by its `IN_ORGANIZATION_DATABASE`, read from another connection, as
     /// an organization's: every call fails closed.
     NotCentral { model: String, read_from: String },
@@ -138,11 +146,11 @@ enum Place {
 impl Place {
     fn of<N: HasDatabaseNotifications>(model: &N) -> Self {
         let read_from = model.__connection().name().map(ToOwned::to_owned);
+        let central = &laravel::config().database.default;
         if !N::IN_ORGANIZATION_DATABASE {
             return match read_from {
                 Some(read_from)
-                    if read_from != laravel::config().database.default
-                        && Some(&*read_from) != N::META.connection =>
+                    if read_from != *central && Some(&*read_from) != N::META.connection =>
                 {
                     Self::NotCentral {
                         model: N::META.name.to_owned(),
@@ -152,11 +160,19 @@ impl Place {
                 _ => Self::Central,
             };
         }
-        laravel_organization::Organization::current().map_or(Self::NoOrganization, |organization| {
-            Self::Organization {
-                id: organization.id,
-                read_from,
-            }
-        })
+        match read_from {
+            // A shared database's, which every organization's members are in...
+            Some(read_from) if read_from == *central => Self::Central,
+            // `DatabasePerOrganization` registers organization `id`'s database as the connection
+            // `organization_{id}`: `within` checks it's that organization's...
+            Some(read_from) => read_from
+                .strip_prefix("organization_")
+                .and_then(|id| id.parse().ok())
+                .map_or(Self::NotInOrganizationDatabase, |id| Self::Organization {
+                    id,
+                    read_from,
+                }),
+            None => Self::NotInOrganizationDatabase,
+        }
     }
 }

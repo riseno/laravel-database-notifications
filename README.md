@@ -55,7 +55,7 @@ Every type, method, column and command is in the [reference](docs/api.md).
 
 ## Install
 
-Requirements: Rust 1.99, `laravel-rust` 0.5.0 with a database driver, and for the `organization` feature, laravel-organization 0.5.
+Requirements: Rust 1.99, `laravel-rust` 0.5.0 with a database driver, and for the `organization` feature, laravel-organization 0.5.1.
 
 ```toml
 [dependencies]
@@ -135,7 +135,7 @@ notification::to(&user)
 ```
 
 - **Each notifiable gets a row,** unread. `send` writes it before it returns, and `queue` from a worker, which retries it as the framework retries any channel.
-- **The type is yours to name,** 1 to 255 characters, such as an event key: renaming the struct doesn't change it, as PHP's `databaseType` doesn't. Any other type fails in the code that sends the notification, before anything is stored or queued.
+- **The type is yours to name,** 1 to 255 characters, such as an event key: renaming the struct doesn't change it, as PHP's `databaseType` doesn't. Any other type fails in the code that sends the notification, before anything is stored or queued, with an error that names the line that built the message.
 - **`data` is any JSON value.** Keep it to what the bell shows, and ids to load the rest: it's stored as it is, unsealed.
 - Without `channels`, a notification goes to every channel it has a method for; with it, add `Database` as you add `Mail`.
 - **A row names its notifiable by its morph name and key:** the struct's name in snake case, such as `user`, unless `#[model(morph = "..")]` gives another. Two notifiable models with one name, as `admin::User` and `User`, would share their bells, so give one of them another.
@@ -160,6 +160,7 @@ for notification in &latest {
 - `notifications()` is a builder: narrow it with `unread()`, `read()` and `limit(n)`, then await `get`, `first`, `count`, `find`, `find_or_fail` or `paginate`.
 - Newest first, by `created_at`, then by id: ids are UUIDv7, so notifications made in the same second keep their order.
 - A `DatabaseNotification` has `id`, `kind` (the `type` column, `type` in JSON), `notifiable_type`, `notifiable_id`, `data`, `read_at` and the timestamps.
+- **Its JSON is one shape,** in a response, a page from `paginate` and the bell's items, without the notifiable's type and key: `{ "id", "type", "data", "read_at", "created_at" }`.
 
 ## Mark them read
 
@@ -225,12 +226,13 @@ impl inertia::Middleware for HandleInertiaRequests {
 ```
 
 ```json
-{ "unread": 3, "items": [{ "id": "0194…", "type": "invoice-paid", "data": { "invoice_id": 42 }, "read": false, "created_at": "2027-01-04T09:00:00Z" }] }
+{ "unread": 3, "items": [{ "id": "0194…", "type": "invoice-paid", "data": { "invoice_id": 42 }, "read_at": null, "created_at": "2027-01-04T09:00:00Z" }] }
 ```
 
+- **The items are notifications' JSON,** as a page from `paginate` is, so one type covers the bell and the list.
 - **It's lazy:** a partial reload that leaves it out runs no query, so poll it alone with `usePoll(30000, { only: ['notifications'] })`, and it's read after the handler, so a page that marks notifications read shows the new count.
 - **10 items** unless `limit` says.
-- **Members in each organization's database:** `share` runs before the route's middleware, so it knows neither the organization nor a member that a request guard signs in. Share their bell from a route middleware after those, with `inertia::share`:
+- **Members in each organization's database:** `share` runs before the route's middleware, so it knows neither the organization nor a member that laravel-organization's members guard signs in. Share their bell from a route middleware behind `AuthenticateMember`, with `inertia::share`:
 
 ```rust,no_run
 # #[cfg(all(feature = "inertia", feature = "organization"))]
@@ -239,25 +241,49 @@ impl inertia::Middleware for HandleInertiaRequests {
 # #[laravel::model::model] #[derive(laravel::auth::Authenticatable)]
 # pub struct Member { pub id: i64, #[serde(skip)] pub password: laravel::hash::PasswordHash, #[serde(skip)] pub remember_token: Option<laravel::auth::RememberToken> }
 # impl HasDatabaseNotifications for Member { const IN_ORGANIZATION_DATABASE: bool = true; }
-use laravel::auth::Auth;
+# #[laravel::model::model] #[derive(laravel::auth::Authenticatable)]
+# pub struct User { pub id: i64, #[serde(skip)] pub password: laravel::hash::PasswordHash, #[serde(skip)] pub remember_token: Option<laravel::auth::RememberToken> }
+# impl laravel_organization::HasOrganizations for User {}
+# async fn login() -> &'static str { "" }
+# async fn dashboard() -> &'static str { "" }
+use laravel::auth::Authenticated;
 use laravel::http::{Next, Response, middleware};
 use laravel::inertia;
 use laravel::prelude::*;
+use laravel_organization::{AuthenticateMember, IdentifyOrganization, OrganizationServiceProvider};
 
-// route.middleware((IdentifyOrganization::guests(), ScopeSession, Authenticate::via::<Members>(), share_member_notifications))
+# fn provider() -> OrganizationServiceProvider<User> {
+// src/app.rs: members sign in with laravel-organization's members guard
+OrganizationServiceProvider::<User>::new().members::<Member>()
+# }
+
+# fn routes(route: &mut laravel::routing::Router) {
+// src/routes/web.rs
+route.middleware(IdentifyOrganization::guests()).group(|route| {
+    route.post("/login", login); // MemberAuth<Member>'s attempt
+    route
+        .middleware((AuthenticateMember, share_member_notifications))
+        .group(|route| {
+            route.get("/dashboard", dashboard);
+        });
+});
+# }
+
 #[middleware]
 pub async fn share_member_notifications(
-    auth: Auth<Member>,
+    Authenticated(member): Authenticated<Member>,
     request: Request,
     next: Next,
 ) -> laravel::Result<Response> {
-    let member = auth.user().await?;
-    inertia::share("notifications", laravel_database_notifications::inertia::notifications(member.as_ref()))?;
+    inertia::share("notifications", laravel_database_notifications::inertia::notifications(Some(&member)))?;
 
     Ok(next.run(request).await)
 }
 # }
 ```
+
+- **It replaces what `share` gave:** a later `inertia::share` of a key wins, and the prop it replaces runs no query, as it's lazy. So members see their bell on their pages, and users theirs everywhere else, with one session signed in as both.
+- **Only behind `AuthenticateMember`:** before it, as on the organization's login form, asking for the member, as `Authenticated<Member>`, `Option<Authenticated<Member>>` or `Auth<Member>`, is a `500`, since no session guard logs members in. Those pages keep the bell `share` gives: the user's, or `null`.
 
 ## Prune old notifications
 
@@ -276,7 +302,7 @@ laravel notifications:prune             # older than 90 days
 laravel notifications:prune --days=7
 ```
 
-- With the `organization` feature and a database for each organization, it prunes the central database, then each organization's. One organization's failure doesn't stop the others: the command names each one that failed and exits with status 1.
+- With the `organization` feature and a database for each organization, it prunes the central database, then each organization's that has the table: one without it keeps no notifiable, so it has nothing to prune. One organization's failure doesn't stop the others: the command names each one that failed, as `Organization 4 (globex): ..` with the database's error, and exits with status 1.
 - It runs on one server each day, as laravel-organization's purge does, with a cache store all the servers share, such as `CACHE_STORE=database`. With the `memory` store, each server that runs `schedule:run` runs it, which is harmless: what one deletes, the others don't find.
 
 ## Organizations
@@ -284,7 +310,7 @@ laravel notifications:prune --days=7
 With the `organization` feature, **a notification lives where its notifiable does.**
 
 - **A notifiable in the central database,** as the users are, has its notifications there. That holds when it's notified from inside an organization, from its requests, its jobs or `execute`, and when its notifications are read there: every call runs in `central(..)`, so a user's bell is the same in every organization.
-- **A notifiable in each organization's database,** as members kept there are, says so with `IN_ORGANIZATION_DATABASE`, and its notifications are in the current organization's database. Add the package's migration to the organizations':
+- **A notifiable in each organization's database,** as members kept there are, says so with `IN_ORGANIZATION_DATABASE`, and its notifications are in the database of the organization it was read in. Add the package's migration to the organizations':
 
 ```rust,no_run
 # #[cfg(feature = "organization")]
@@ -314,9 +340,8 @@ pub fn isolation() -> DatabasePerOrganization {
 # }
 ```
 
-- **Sent and read in the current organization:** a request behind `IdentifyOrganization`, a job with `InOrganization`, or `organization.execute(..)`. The route records the organization, so a queued delivery writes in it on the worker, whichever organization the worker served last.
-- **Fails closed:** with no organization current, a member's notifications can't be read or sent, and fail with `NoCurrentOrganization`.
-- **Another organization's members are out of reach.** Each organization numbers its members from 1, and their notifications are in its database alone, so Globex's member 1 never sees Acme's member 1's, by its id or any other way. A member read in Acme and used while Globex is current would be Globex's member 1, so it's refused there with `NotInOrganizationDatabase`, as laravel-organization refuses a query through a model read in another organization, and so is one read from no database, as one deserialized. Read members in the organization the code runs in; a job carries their keys.
+- **Where it was read:** a member read in Acme, in a request behind `IdentifyOrganization`, a job with `InOrganization` or `acme.execute(..)`, has its notifications in Acme's database. That holds from inside Acme and from outside any organization, as a test or the queue's worker is, so a queued delivery writes there on the worker, and the fake's assertions match wherever they run. The route records the organization, from the connection the member was read from.
+- **Another organization's members are out of reach.** Each organization numbers its members from 1, and their notifications are in its database alone, so Globex's member 1 never sees Acme's member 1's, by its id or any other way. A member read in Acme and used while Globex is current is refused there with `NotInOrganizationDatabase`, as laravel-organization refuses a query through a model read in another organization; queued, it's delivered in Acme. A member read from no database, as one deserialized, is refused in every call. Read members in the organization the code runs in; a job carries their keys.
 - **A model read from an organization's database without `IN_ORGANIZATION_DATABASE` is refused,** in every call, with an error that says to add it: its notifications would be central, and every organization's member with its key would share them.
 - **Both tables are `notifications`.** The package picks each query's database itself, so the table isn't one of laravel-organization's organization tables, and its guard doesn't keep the two names apart.
 - **Notifications belong to the notifiable, not to an organization,** as in PHP Laravel: in a shared database, a user's bell shows what they got in every organization. Put the organization in `data` when your pages need to tell them apart.
@@ -347,7 +372,33 @@ assert_eq!(user.unread_notifications().count().await?, 1);
 # Ok(()) }
 ```
 
+A member kept in each organization's database is tested the same way. The fake's `assert_sent_to` and `assert_not_sent_to` compare the organization the member was read in, so they hold wherever the test asserts, inside an organization or outside any:
+
+```rust,no_run
+# #[cfg(feature = "organization")]
+# mod example {
+# use laravel::notification;
+# use laravel_database_notifications::prelude::*;
+# use serde_json::json;
+# #[laravel::model::model] pub struct Member { pub id: i64 }
+# impl HasDatabaseNotifications for Member { const IN_ORGANIZATION_DATABASE: bool = true; }
+# impl laravel::notification::Receives<Database> for Member { fn route(&self) -> Option<Recipient> { Some(Recipient::of(self)) } }
+# pub struct AccessApproved;
+# #[notification] impl AccessApproved { #[via(Database)] fn database(&self, _: &Member) -> DatabaseMessage { DatabaseMessage::new("access-approved", json!({})) } }
+# async fn example(acme: laravel_organization::Organization, globex: laravel_organization::Organization) -> laravel::Result<()> {
+let ada = acme.execute(|| Member::find_or_fail(1)).await?;      // read in Acme
+let grace = globex.execute(|| Member::find_or_fail(1)).await?;  // Globex's member 1
+
+let notifications = notification::fake();
+acme.execute(|| notification::to(&ada).send(AccessApproved)).await?;
+notifications.assert_sent_to::<AccessApproved>(&ada);
+notifications.assert_not_sent_to::<AccessApproved>(&grace);
+# Ok(()) }
+# }
+```
+
 - **`notification::fake()`** records the message, as built and checked, and stores nothing.
+- **Stored for real,** a member's are read back without `execute`: `ada.unread_notifications().count()` reads Acme's database from outside any organization too.
 - **Old notifications:** `app.travel(91.days())` before `notifications:prune`.
 
 ## Coming from Laravel PHP

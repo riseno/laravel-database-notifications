@@ -43,6 +43,43 @@ async fn in_a_shared_database_a_users_notifications_are_theirs_in_every_organiza
     assert_eq!(taylor.notifications().count().await.unwrap(), 1);
 }
 
+/// The users' table, as a model kept in each organization's database would be in a shared one.
+#[model(table = "users")]
+pub struct SharedMember {
+    pub id: u64,
+}
+
+impl HasDatabaseNotifications for SharedMember {
+    const IN_ORGANIZATION_DATABASE: bool = true;
+}
+
+#[laravel::test(app = app)]
+async fn in_a_shared_database_a_members_notifications_are_central() {
+    let (acme, globex) = (organization("Acme").await, organization("Globex").await);
+    let taylor = user("Taylor").await;
+    let member = acme
+        .execute(|| SharedMember::find_or_fail(taylor.id))
+        .await
+        .unwrap();
+    laravel::model::create!(DatabaseNotification {
+        kind: "invoice-paid",
+        notifiable_type: "shared_member",
+        notifiable_id: taylor.id.to_string(),
+        data: serde_json::json!({}),
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(member.notifications().count().await.unwrap(), 1);
+    assert_eq!(
+        globex
+            .execute(|| member.notifications().count())
+            .await
+            .unwrap(),
+        1
+    );
+}
+
 #[laravel::test(app = app)]
 async fn in_a_shared_database_prune_runs_once(app: Application) {
     organization("Acme").await;
@@ -137,26 +174,55 @@ async fn a_queued_members_notification_reaches_its_organization_from_the_worker(
 }
 
 #[laravel::test(app = per_organization_app)]
-async fn a_member_with_no_organization_current_fails_closed() {
-    let acme = organization("Acme").await;
+async fn with_no_organization_current_a_members_notifications_are_where_it_was_read() {
+    let (acme, globex) = (organization("Acme").await, organization("Globex").await);
     let ada = member(&acme, "ada@acme.test").await;
+    let grace = member(&globex, "grace@globex.test").await;
 
-    let read = ada.notifications().count().await;
-    assert!(matches!(
-        read.unwrap_err().downcast_ref::<Error>(),
-        Some(Error::NoCurrentOrganization)
-    ));
-    let sent = notification::to(&ada)
+    notification::to(&ada)
         .send(InvoicePaid { invoice_id: 1 })
-        .await;
-    assert!(matches!(
-        sent.unwrap_err().downcast_ref::<Error>(),
-        Some(Error::NoCurrentOrganization)
-    ));
+        .await
+        .unwrap();
+
+    assert_eq!(ada.notifications().count().await.unwrap(), 1);
+    assert_eq!(grace.notifications().count().await.unwrap(), 0);
     assert_eq!(
-        acme.execute(|| ada.notifications().count()).await.unwrap(),
-        0
+        acme.execute(|| async { Ok(rows().await) }).await.unwrap(),
+        1
     );
+    assert_eq!(rows().await, 0, "the central database has none");
+}
+
+#[laravel::test(app = per_organization_app)]
+async fn the_fake_matches_a_members_notification_wherever_it_asserts() {
+    let (acme, globex) = (organization("Acme").await, organization("Globex").await);
+    let ada = member(&acme, "ada@acme.test").await;
+    let grace = member(&globex, "grace@globex.test").await;
+    let notifications = notification::fake();
+
+    acme.execute(|| notification::to(&ada).send(InvoicePaid { invoice_id: 1 }))
+        .await
+        .unwrap();
+
+    // Outside any organization, and in each, it's Ada's, not that of Grace, Globex's member 1...
+    let not_ada = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        notifications.assert_not_sent_to::<InvoicePaid>(&ada);
+    }));
+    assert!(not_ada.is_err(), "Ada was notified");
+    notifications
+        .assert_sent_to::<InvoicePaid>(&ada)
+        .assert_not_sent_to::<InvoicePaid>(&grace);
+    for organization in [&acme, &globex] {
+        organization
+            .execute(|| async {
+                notifications
+                    .assert_sent_to::<InvoicePaid>(&ada)
+                    .assert_not_sent_to::<InvoicePaid>(&grace);
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
 }
 
 #[laravel::test(app = per_organization_app)]
@@ -406,4 +472,58 @@ async fn with_row_level_security_a_users_bell_and_prune_still_work(app: Applicat
         .await
         .assert_successful()
         .assert_error_output_contains("Notifications pruned: 1.");
+}
+
+/// A database for each organization, keeping no notifiable, so none has the table.
+fn central_notifiables_app() -> Application {
+    common::base()
+        .with_providers(|providers| {
+            providers.add(DatabaseNotificationsServiceProvider::new());
+            providers.add(
+                laravel_organization::OrganizationServiceProvider::<common::User>::new()
+                    .isolation(laravel_organization::DatabasePerOrganization::new()),
+            );
+        })
+        .create()
+}
+
+#[laravel::test(app = central_notifiables_app)]
+async fn prune_skips_an_organizations_database_without_the_table(app: Application) {
+    organization("Acme").await;
+    let taylor = user("Taylor").await;
+    notify(&taylor, 1).await;
+    app.travel(91.days());
+
+    app.command("notifications:prune")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Notifications pruned: 1.");
+}
+
+#[laravel::test(app = per_organization_app)]
+async fn prune_names_an_organization_that_fails_and_prunes_the_others(app: Application) {
+    let (acme, globex) = (organization("Acme").await, organization("Globex").await);
+    let ada = member(&acme, "ada@acme.test").await;
+    let taylor = user("Taylor").await;
+    notification::to(&ada)
+        .send(InvoicePaid { invoice_id: 1 })
+        .await
+        .unwrap();
+    notify(&taylor, 2).await;
+    // A table that prune can't delete from...
+    globex
+        .execute(|| {
+            laravel::db::query!("ALTER TABLE notifications RENAME COLUMN created_at TO made_at")
+                .statement()
+        })
+        .await
+        .unwrap();
+    app.travel(91.days());
+
+    app.command("notifications:prune")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("Notifications pruned: 2.")
+        .assert_error_output_contains(&format!("Organization {} (globex): ", globex.id));
+    assert_eq!(ada.notifications().count().await.unwrap(), 0);
 }

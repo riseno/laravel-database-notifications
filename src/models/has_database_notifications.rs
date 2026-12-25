@@ -38,8 +38,9 @@ pub trait HasDatabaseNotifications: Model {
     /// database, as members kept there are: `false` by default, for a model in the central
     /// database, whose notifications stay central when it's notified from inside an organization.
     ///
-    /// With `true`, its notifications are sent and read in the current organization's database,
-    /// and fail with `NoCurrentOrganization` when there's none. Add the package's
+    /// With `true`, its notifications are sent and read in the database of the organization it was
+    /// read in, with none current too, as on the queue's worker, and fail with
+    /// `NotInOrganizationDatabase` while another is current. Add the package's
     /// [`migrations`](crate::migrations) to the organizations' own. A model read from an
     /// organization's database with `false` fails every call, as its central notifications would
     /// be every organization's model with its key's.
@@ -141,8 +142,9 @@ impl Notifications {
     ///
     /// # Errors
     ///
-    /// When the database can't be read, and with the `organization` feature, `NoCurrentOrganization`
-    /// for a notifiable in each organization's database with none current.
+    /// When the database can't be read, and with the `organization` feature,
+    /// `NotInOrganizationDatabase` for a notifiable read in another organization than the current
+    /// one, or in none.
     pub async fn get(self) -> laravel::Result<Vec<DatabaseNotification>> {
         self.recipient.within(|| self.query().get()).await
     }

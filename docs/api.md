@@ -20,7 +20,7 @@ The notification channel, named `database` in queued jobs. A `#[notification]` i
 | --- | --- |
 | `send` | Writes one row for each notifiable before it returns |
 | `queue` | One delivery job for each notifiable, on the default connection and queue, as the framework's package channels are. It makes up to three attempts at a failed write |
-| Its check | Refuses a message whose type is empty or over 255 characters, with a `500`, in the code that sends or queues the notification, before anything is stored |
+| Its check | Refuses a message whose type is empty or over 255 characters, with a `500` that names the line that called `DatabaseMessage::new`, what type it got and the fix, in the code that sends or queues the notification, before anything is stored |
 | Where the row goes | Where the route says: the default database, or with the `organization` feature, the central one or the route's organization's |
 
 ## `DatabaseMessage`
@@ -31,7 +31,7 @@ The notification channel, named `database` in queued jobs. A `#[notification]` i
 | `.kind` | `String`, `type` when serialized |
 | `.data` | `serde_json::Value` |
 
-It's `Serialize` and `Deserialize`, as a queued job stores it, and the fake's `sent.message::<Database>()` returns it.
+It's `Serialize` and `Deserialize`, as a queued job stores it, and the fake's `sent.message::<Database>()` returns it. `new` records where it was called, for the check's error; two messages with the same type and data are equal wherever each was built.
 
 ## `Recipient`
 
@@ -39,7 +39,7 @@ The channel's route: the notifiable's morph name (the struct's name in snake cas
 
 | Item | Returns |
 | --- | --- |
-| `Recipient::of(&model)` | The recipient that is `model`. With the `organization` feature and `IN_ORGANIZATION_DATABASE`, it records the current organization, or that there's none, so every call through it fails with `NoCurrentOrganization`, and the connection the model was read from: a call in another organization than the one it was read in, or through a model read from no database, fails with `NotInOrganizationDatabase`. Without `IN_ORGANIZATION_DATABASE`, a model read from another connection than the central one or its own `#[model(connection)]`, as an organization's, fails every call |
+| `Recipient::of(&model)` | The recipient that is `model`, from the model alone, so the fake's `*_to` assertions match wherever they run. With the `organization` feature and `IN_ORGANIZATION_DATABASE`, it records the organization the model was read in, from its connection, `organization_{id}`, or the central database for one read there, as in a shared database. A call while another organization is current, or through a model read from no database or another connection, fails with `NotInOrganizationDatabase`. Without `IN_ORGANIZATION_DATABASE`, a model read from another connection than the central one or its own `#[model(connection)]`, as an organization's, fails every call |
 
 ## `HasDatabaseNotifications`
 
@@ -50,7 +50,7 @@ A model that receives database notifications, with an empty `impl`. Its key may 
 | `notifications()` | [`Notifications`](#notifications): all of them, newest first |
 | `unread_notifications()` | `notifications().unread()` |
 | `read_notifications()` | `notifications().read()` |
-| `IN_ORGANIZATION_DATABASE` | `const bool`, with the `organization` feature: `false` by default, so the notifications are in the central database whatever organization is current, and a model read from an organization's database fails every call. `true` for a model in each organization's own database: its notifications are in the current organization's |
+| `IN_ORGANIZATION_DATABASE` | `const bool`, with the `organization` feature: `false` by default, so the notifications are in the central database whatever organization is current, and a model read from an organization's database fails every call. `true` for a model in each organization's own database: its notifications are in the database of the organization it was read in |
 
 ### `Notifications`
 
@@ -70,7 +70,7 @@ A builder over one notifiable's notifications, newest first: `created_at`, then 
 | `.mark_all_as_read()` | `u64`: sets `read_at` to now on those that were unread, up to the limit, and counts them |
 | `.delete()` | `u64`: deletes them, up to the limit, and counts them |
 
-Each call runs in the notifiable's database: with the `organization` feature, in `central(..)` for a central notifiable, and in its organization's `execute` for one with `IN_ORGANIZATION_DATABASE`, failing with `NoCurrentOrganization` when none was current.
+Each call runs in the notifiable's database: with the `organization` feature, in `central(..)` for a central notifiable, and in its organization's `execute` for one with `IN_ORGANIZATION_DATABASE`, from inside that organization or outside any, failing with `NotInOrganizationDatabase` while another is current.
 
 ## `DatabaseNotification`
 
@@ -80,11 +80,14 @@ A `#[model]` of the `notifications` table, `#[non_exhaustive]`.
 | --- | --- | --- |
 | `id` | `Uuid` | UUIDv7 |
 | `kind` | `String` | the `type` column, `type` when serialized |
-| `notifiable_type` | `String` | the notifiable's morph name |
-| `notifiable_id` | `String` | the notifiable's key as text |
+| `notifiable_type` | `String` | the notifiable's morph name, not in JSON |
+| `notifiable_id` | `String` | the notifiable's key as text, not in JSON |
 | `data` | `serde_json::Value` | |
 | `read_at` | `Option<Timestamp>` | |
-| `created_at`, `updated_at` | `Timestamp` | |
+| `created_at` | `Timestamp` | |
+| `updated_at` | `Timestamp` | not in JSON |
+
+Its JSON, in a response, a `paginate` page and the bell's items, is `{ "id", "type", "data", "read_at", "created_at" }`.
 
 | Method | Returns |
 | --- | --- |
@@ -102,7 +105,7 @@ Its writes go to the database it was read from. Route model binding of it, and `
 | `inertia::notifications(Option<&N>)` | `NotificationsProp`, for `props!` or `inertia::share`. Where the notifications are is settled when it's called |
 | `NotificationsProp::limit(n)` | The `n` newest items, rather than 10 |
 
-The prop is an `inertia::lazy` one: `null` for `None`, else `{ "unread": u64, "items": [{ "id", "type", "data", "read": bool, "created_at" }] }`.
+The prop is an `inertia::lazy` one: `null` for `None`, else `{ "unread": u64, "items": [..] }`, each item a `DatabaseNotification`'s JSON. A later `inertia::share` of its key replaces it, and it then runs no query.
 
 ## `notifications:prune`
 
@@ -110,7 +113,7 @@ The prop is an `inertia::lazy` one: `null` for `None`, else `{ "unread": u64, "i
 | --- | --- |
 | `--days N` | Deletes notifications created more than `N` days ago, read or not, 1,000 rows per statement. Default 90 |
 
-It prints `Notifications pruned: N.` on stderr. With the `organization` feature, it prunes the central database, then each organization's own unless they share the central one. An organization that fails is named on stderr, the others are pruned, and the command exits with status 1.
+It prints `Notifications pruned: N.` on stderr. With the `organization` feature, it prunes the central database, then each organization's own that has the `notifications` table, unless they share the central one. An organization that fails is named on stderr, as `Organization 4 (globex): ` and the database's error, the others are pruned, and the command exits with status 1.
 
 ## The table
 
@@ -132,7 +135,7 @@ Indexes: `(notifiable_type, notifiable_id, read_at)` and `(created_at)`.
 
 | Feature | Adds |
 | --- | --- |
-| `organization` | laravel-organization 0.5: `IN_ORGANIZATION_DATABASE`, central calls from inside an organization, and pruning each organization's database |
+| `organization` | laravel-organization 0.5.1: `IN_ORGANIZATION_DATABASE`, central calls from inside an organization, and pruning each organization's database |
 | `inertia` | `laravel/inertia`: the `inertia` module |
 
 ## Testing the crate

@@ -8,8 +8,8 @@ const BATCH: u64 = 1_000;
 
 /// Delete the notifications created more than `--days` days ago, read or not. With the
 /// `organization` feature and a database for each organization, the central database's and then
-/// each organization's: one organization's failure doesn't stop the others, and the command names
-/// it and exits with status 1.
+/// each organization's that has the table: one organization's failure doesn't stop the others, and
+/// the command names it and exits with status 1.
 #[derive(clap::Parser)]
 #[command(name = "notifications:prune")]
 pub(crate) struct Prune {
@@ -26,8 +26,8 @@ impl Prune {
             .timestamp();
         let (pruned, failed) = everywhere(before).await?;
         console.info(format!("Notifications pruned: {pruned}."));
-        for (organization, error) in &failed {
-            console.error(format!("Organization {organization}: {error}"));
+        for failure in &failed {
+            console.error(failure);
         }
         Ok(u8::from(!failed.is_empty()))
     }
@@ -35,14 +35,14 @@ impl Prune {
 
 /// Prune the default database, the only one without the `organization` feature.
 #[cfg(not(feature = "organization"))]
-async fn everywhere(before: Timestamp) -> laravel::Result<(u64, Vec<(i64, laravel::Error)>)> {
+async fn everywhere(before: Timestamp) -> laravel::Result<(u64, Vec<String>)> {
     Ok((prune(before).await?, Vec::new()))
 }
 
-/// Prune the central database, then each organization's own, unless they share the central one:
-/// each organization that failed, with its error.
+/// Prune the central database, then each organization's own that has the table, unless they share
+/// the central one: each organization that failed, named with its error.
 #[cfg(feature = "organization")]
-async fn everywhere(before: Timestamp) -> laravel::Result<(u64, Vec<(i64, laravel::Error)>)> {
+async fn everywhere(before: Timestamp) -> laravel::Result<(u64, Vec<String>)> {
     use laravel_organization::{Organization, central};
 
     let mut pruned = central(|| prune(before)).await?;
@@ -57,13 +57,24 @@ async fn everywhere(before: Timestamp) -> laravel::Result<(u64, Vec<(i64, larave
                 if laravel::db::manager().default_connection_name() == central_name {
                     return Ok(None);
                 }
+                // One that keeps no notifiable has nothing to prune...
+                if !laravel::db::default_connection()?
+                    .schema()
+                    .has_table("notifications")
+                    .await?
+                {
+                    return Ok(Some(0));
+                }
                 prune(before).await.map(Some)
             })
             .await;
         match outcome {
             Ok(Some(count)) => pruned += count,
             Ok(None) => break,
-            Err(error) => failed.push((organization.id, error)),
+            Err(error) => failed.push(format!(
+                "Organization {} ({}): {error}",
+                organization.id, organization.slug
+            )),
         }
     }
     Ok((pruned, failed))

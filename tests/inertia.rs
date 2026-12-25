@@ -71,7 +71,7 @@ async fn the_bell_has_the_unread_count_and_the_newest_items(app: Application) {
         .first("notifications.items", |item| {
             item.equals("type", "invoice-paid")
                 .equals("data", json!({ "invoice_id": 3 }))
-                .equals("read", false)
+                .equals("read_at", Value::Null)
                 .has("id")
                 .has("created_at")
         });
@@ -117,7 +117,8 @@ async fn its_read_after_the_handler(app: Application) {
         .assert_inertia()
         .equals("notifications.unread", 0)
         .first("notifications.items", |item| {
-            item.equals("read", true).etc()
+            item.satisfies("read_at", |read_at: Option<String>| read_at.is_some())
+                .etc()
         });
 }
 
@@ -182,12 +183,16 @@ async fn a_members_bell_is_its_organizations(app: Application) {
     acme.execute(|| notification::to(&ada).send(InvoicePaid { invoice_id: 1 }))
         .await
         .unwrap();
+    // A user signed in on the same session, whose bell `share` gives...
+    let taylor = user("Taylor").await;
+    notify_many(&app, &taylor, 3).await;
 
     for (slug, unread) in [("acme", 1), ("globex", 0)] {
         app.get("/members/bell")
             .header("x-inertia", "true")
             .header("x-organization", slug)
             .header("x-member", ada.id.to_string())
+            .acting_as(&taylor)
             .await
             .assert_inertia()
             .equals("notifications.unread", unread);

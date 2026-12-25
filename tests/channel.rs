@@ -67,9 +67,25 @@ async fn each_notifiable_gets_its_own_row_whatever_its_key() {
 async fn a_type_that_is_empty_or_too_long_fails_in_the_sending_code() {
     let taylor = user("Taylor").await;
 
-    for kind in [String::new(), "x".repeat(256)] {
+    for (kind, got) in [
+        (String::new(), "has an empty type"),
+        ("x".repeat(256), "has a type of 256 characters"),
+    ] {
         let refused = notification::to(&taylor).queue(Untyped(kind)).await;
-        assert!(refused.is_err());
+        let error = refused.unwrap_err();
+        assert_eq!(error.status(), 500);
+        // The line that built it, in the notification's `#[via(Database)]` method...
+        let error = error.to_string();
+        assert!(
+            error.starts_with("The database message built at tests/common/mod.rs:"),
+            "{error}"
+        );
+        assert!(
+            error.ends_with(&format!(
+                "{got}: give `DatabaseMessage::new` a type of 1 to 255 characters, such as \"invoice-paid\"."
+            )),
+            "{error}"
+        );
     }
     notification::to(&taylor)
         .send(Untyped("x".repeat(255)))

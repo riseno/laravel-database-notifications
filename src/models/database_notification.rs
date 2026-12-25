@@ -18,6 +18,13 @@ use serde_json::Value;
 /// # Ok(()) }
 /// ```
 ///
+/// Its JSON, in a response, a page of them or the Inertia bell, is what a page shows, without the
+/// notifiable's type and key:
+///
+/// ```json
+/// { "id": "0194…", "type": "invoice-paid", "data": { "invoice_id": 42 }, "read_at": null, "created_at": "2027-01-04T09:00:00Z" }
+/// ```
+///
 /// Route model binding finds any notifiable's notification by its id, as in PHP Laravel. Take the
 /// id instead, and find it through the signed-in user's
 /// [`notifications().find_or_fail(id)`](crate::Notifications::find_or_fail), which is a `404` for
@@ -30,13 +37,17 @@ pub struct DatabaseNotification {
     #[column("type")]
     #[serde(rename = "type")]
     pub kind: String,
-    /// The notifiable's morph name, such as `user`.
+    /// The notifiable's morph name, such as `user`. Not in JSON.
+    #[serde(skip)]
     pub notifiable_type: String,
-    /// The notifiable's key, as text: `42`, or a UUID or ULID.
+    /// The notifiable's key, as text: `42`, or a UUID or ULID. Not in JSON.
+    #[serde(skip)]
     pub notifiable_id: String,
     pub data: Value,
     pub read_at: Option<Timestamp>,
     pub created_at: Timestamp,
+    /// Not in JSON.
+    #[serde(skip)]
     pub updated_at: Timestamp,
 }
 

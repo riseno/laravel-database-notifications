@@ -1,3 +1,5 @@
+use std::panic::Location;
+
 use laravel::model::create;
 use laravel::notification;
 use serde::{Deserialize, Serialize};
@@ -53,13 +55,26 @@ impl Database {
     }
 
     fn check(message: &DatabaseMessage) -> laravel::Result<()> {
-        if message.kind.is_empty() || message.kind.chars().count() > 255 {
-            return Err(laravel::abort_with(
-                500,
-                "a database notification's type is 1 to 255 characters",
-            ));
+        let length = message.kind.chars().count();
+        if (1..=255).contains(&length) {
+            return Ok(());
         }
-        Ok(())
+        // The channel never sees the notification's type, so the call that built the message
+        // says which it is...
+        let built = message
+            .location
+            .map(|location| format!(" at {location}"))
+            .unwrap_or_default();
+        let got = match length {
+            0 => "an empty type".to_owned(),
+            _ => format!("a type of {length} characters"),
+        };
+        Err(laravel::abort_with(
+            500,
+            format!(
+                "The database message built{built} has {got}: give `DatabaseMessage::new` a type of 1 to 255 characters, such as \"invoice-paid\"."
+            ),
+        ))
     }
 }
 
@@ -73,23 +88,36 @@ impl Database {
 ///
 /// let message = DatabaseMessage::new("invoice-paid", json!({ "invoice_id": 42, "amount": "$120.00" }));
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatabaseMessage {
     /// The `type` column: a stable name, which a renamed notification struct doesn't change.
     #[serde(rename = "type")]
     pub kind: String,
     /// The `data` column.
     pub data: Value,
+    /// Where [`new`](Self::new) was called, for the channel's error.
+    #[serde(skip)]
+    location: Option<&'static Location<'static>>,
 }
 
 impl DatabaseMessage {
     /// A message of type `kind` with `data`. The type is 1 to 255 characters: the channel refuses
-    /// any other in the code that sends the notification, before anything is stored.
+    /// any other in the code that sends the notification, before anything is stored, with an
+    /// error that names the line that called `new`.
     #[must_use]
+    #[track_caller]
     pub fn new(kind: impl Into<String>, data: impl Into<Value>) -> Self {
         Self {
             kind: kind.into(),
             data: data.into(),
+            location: Some(Location::caller()),
         }
+    }
+}
+
+/// Equal with the same type and data, wherever each was built.
+impl PartialEq for DatabaseMessage {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.data == other.data
     }
 }

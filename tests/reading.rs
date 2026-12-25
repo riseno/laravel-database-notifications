@@ -172,6 +172,25 @@ async fn a_page_of_them(app: Application) {
 }
 
 #[laravel::test(app = app)]
+async fn its_json_is_what_a_page_shows() {
+    let taylor = user("Taylor").await;
+    notify(&taylor, 1).await;
+
+    let notification = taylor.notifications().first().await.unwrap().unwrap();
+    let json = serde_json::to_value(&notification).unwrap();
+    let mut keys: Vec<&str> = json
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["created_at", "data", "id", "read_at", "type"]);
+    assert_eq!(json["type"], "invoice-paid");
+    assert_eq!(json["read_at"], serde_json::Value::Null);
+}
+
+#[laravel::test(app = app)]
 async fn the_read_time_is_the_one_stored(app: Application) {
     let taylor = user("Taylor").await;
     notify(&taylor, 1).await;

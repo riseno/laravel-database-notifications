@@ -1665,9 +1665,9 @@ dependencies = [
 
 [[package]]
 name = "laravel-organization"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4791a22b51de810bf62af730a6d2e48f293e2cfe21016273d6bd668ff340e2e5"
+checksum = "46bcde1a13c5c8f38a88613a821d516a033ca303a160af897bbd4a0097a5b3e5"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1695,9 +1695,9 @@ dependencies = [
 
 [[package]]
 name = "laravel-organization-macros"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d74928d66809437bd1154a2cd02a76815c5cc1213ec7ffcd71cf95c7c802ee0"
+checksum = "25159752a36076ddc5fd42ac12f7b8958750c801744c0306c4c7b0aa9f613974"
 dependencies = [
  "proc-macro2",
  "quote",
