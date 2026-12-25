@@ -1,0 +1,85 @@
+use laravel::model::model;
+use laravel::str::Uuid;
+use laravel::time::Timestamp;
+use serde_json::Value;
+
+/// A notification the [`Database`](crate::Database) channel stored: a row of `notifications`.
+/// Read a notifiable's with [`notifications`](crate::HasDatabaseNotifications::notifications):
+///
+/// ```no_run
+/// use laravel_database_notifications::HasDatabaseNotifications;
+///
+/// # async fn example(user: impl HasDatabaseNotifications) -> laravel::Result<()> {
+/// for mut notification in user.unread_notifications().get().await? {
+///     println!("{}: {}", notification.kind, notification.data);
+///     notification.mark_as_read().await?;
+/// }
+/// # Ok(()) }
+/// ```
+///
+/// Route model binding finds any notifiable's notification by its id, as in PHP Laravel. Take the
+/// id instead, and find it through the signed-in user's
+/// [`notifications().find_or_fail(id)`](crate::Notifications::find_or_fail), which is a `404` for
+/// anyone else's.
+#[model(table = "notifications")]
+#[non_exhaustive]
+pub struct DatabaseNotification {
+    pub id: Uuid,
+    /// The message's type, such as `invoice-paid`: the `type` column, and `type` in JSON.
+    #[column("type")]
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The notifiable's morph name, such as `user`.
+    pub notifiable_type: String,
+    /// The notifiable's key, as text: `42`, or a UUID or ULID.
+    pub notifiable_id: String,
+    pub data: Value,
+    pub read_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl DatabaseNotification {
+    /// Whether it's been read.
+    #[must_use]
+    pub fn is_read(&self) -> bool {
+        self.read_at.is_some()
+    }
+
+    /// Whether it hasn't been read.
+    #[must_use]
+    pub fn is_unread(&self) -> bool {
+        self.read_at.is_none()
+    }
+
+    /// Mark it read now, unless it's read already.
+    ///
+    /// ```no_run
+    /// # async fn example(mut notification: laravel_database_notifications::DatabaseNotification) -> laravel::Result<()> {
+    /// notification.mark_as_read().await?;
+    /// assert!(notification.is_read());
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be written.
+    pub async fn mark_as_read(&mut self) -> laravel::Result<()> {
+        if self.is_unread() {
+            self.update().read_at(laravel::now()).await?;
+        }
+        Ok(())
+    }
+
+    /// Mark it unread again.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be written.
+    pub async fn mark_as_unread(&mut self) -> laravel::Result<()> {
+        if self.is_read() {
+            self.update().read_at(None::<Timestamp>).await?;
+        }
+        Ok(())
+    }
+}

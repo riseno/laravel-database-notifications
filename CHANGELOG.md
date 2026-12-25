@@ -1,0 +1,13 @@
+# Changelog
+
+## 0.1.0
+
+Unreleased. The first version, for `laravel-rust` 0.5.0 and, with the `organization` feature, laravel-organization 0.5, on SQLite, PostgreSQL and MySQL. The [README](README.md) shows each part and [docs/api.md](docs/api.md) lists every item.
+
+- The `database` notification channel: a `#[via(Database)]` method returning `DatabaseMessage::new(type, data)`, sent now or from the queue, with the type checked in the sending code.
+- The `notifications` table, PHP Laravel's with the notifiable's key as text, for any model and any key.
+- `HasDatabaseNotifications`: `notifications()`, `unread_notifications()` and `read_notifications()`, newest first, with `limit`, `get`, `first`, `count`, `find`, `find_or_fail` (a `404` for anyone else's), `paginate`, `mark_all_as_read` and `delete`.
+- `DatabaseNotification`: `is_read`, `is_unread`, `mark_as_read` and `mark_as_unread`.
+- `notifications:prune`, scheduled daily for notifications older than 90 days: `prune_after_days(n)` and `without_pruning()` on the provider.
+- The `inertia` feature: `inertia::notifications(user)`, a lazy prop with the unread count and the newest items.
+- The `organization` feature: central notifiables stay central from inside an organization, and a notifiable with `IN_ORGANIZATION_DATABASE` has its notifications in its organization's own database, failing closed with none current. `migrations()` adds the table to each organization's database, and pruning reaches every one.
