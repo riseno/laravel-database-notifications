@@ -43,7 +43,9 @@ pub struct Recipient {
 impl Recipient {
     /// The notifiable `model`. With the `organization` feature, a model whose
     /// [`IN_ORGANIZATION_DATABASE`](HasDatabaseNotifications::IN_ORGANIZATION_DATABASE) is `true`
-    /// has its rows in the current organization's database.
+    /// has its rows in the current organization's database, the one it was read from; and one
+    /// whose constant is `false` but was read from an organization's database has none, so every
+    /// call through it fails.
     ///
     /// ```no_run
     /// # use laravel_database_notifications::{HasDatabaseNotifications, Recipient};
@@ -88,10 +90,9 @@ impl Recipient {
                 organization
                     .execute(|| async {
                         // A model read in another organization's database is that organization's
-                        // notifiable, whose key is someone else's here...
-                        if read_from.as_ref().is_some_and(|read_from| {
-                            *read_from != db::manager().default_connection_name()
-                        }) {
+                        // notifiable, whose key is someone else's here, and one read from none
+                        // could be...
+                        if read_from.as_deref() != Some(&*db::manager().default_connection_name()) {
                             let table = <DatabaseNotification as laravel::model::Model>::META.table;
                             return Err(Error::NotInOrganizationDatabase { table }.into());
                         }
@@ -100,6 +101,9 @@ impl Recipient {
                     .await
             }
             Place::NoOrganization => Err(Error::NoCurrentOrganization.into()),
+            Place::NotCentral { model, read_from } => Err(laravel::Error::msg(format!(
+                "`{model}` was read from the connection `{read_from}`, not the central database, so its notifications can't be the central ones, which another organization's `{model}` with its key would share: a model kept in each organization's database says so with `const IN_ORGANIZATION_DATABASE: bool = true`."
+            ))),
         }
     }
 
@@ -125,18 +129,33 @@ enum Place {
     Organization { id: i64, read_from: Option<String> },
     /// A notifiable in each organization's database, with none current: every call fails closed.
     NoOrganization,
+    /// A central notifiable, by its `IN_ORGANIZATION_DATABASE`, read from another connection, as
+    /// an organization's: every call fails closed.
+    NotCentral { model: String, read_from: String },
 }
 
 #[cfg(feature = "organization")]
 impl Place {
     fn of<N: HasDatabaseNotifications>(model: &N) -> Self {
+        let read_from = model.__connection().name().map(ToOwned::to_owned);
         if !N::IN_ORGANIZATION_DATABASE {
-            return Self::Central;
+            return match read_from {
+                Some(read_from)
+                    if read_from != laravel::config().database.default
+                        && Some(&*read_from) != N::META.connection =>
+                {
+                    Self::NotCentral {
+                        model: N::META.name.to_owned(),
+                        read_from,
+                    }
+                }
+                _ => Self::Central,
+            };
         }
         laravel_organization::Organization::current().map_or(Self::NoOrganization, |organization| {
             Self::Organization {
                 id: organization.id,
-                read_from: model.__connection().name().map(ToOwned::to_owned),
+                read_from,
             }
         })
     }

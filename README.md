@@ -138,6 +138,7 @@ notification::to(&user)
 - **The type is yours to name,** 1 to 255 characters, such as an event key: renaming the struct doesn't change it, as PHP's `databaseType` doesn't. Any other type fails in the code that sends the notification, before anything is stored or queued.
 - **`data` is any JSON value.** Keep it to what the bell shows, and ids to load the rest: it's stored as it is, unsealed.
 - Without `channels`, a notification goes to every channel it has a method for; with it, add `Database` as you add `Mail`.
+- **A row names its notifiable by its morph name and key:** the struct's name in snake case, such as `user`, unless `#[model(morph = "..")]` gives another. Two notifiable models with one name, as `admin::User` and `User`, would share their bells, so give one of them another.
 
 ## Read a notifiable's notifications
 
@@ -191,7 +192,7 @@ pub async fn read_all(Authenticated(user): Authenticated<User>) -> laravel::Resu
 }
 ```
 
-- `mark_as_read` keeps the first time a notification was read. `mark_as_unread` clears it.
+- `mark_as_read` keeps the first time a notification was read, whichever server or copy of it marks it, and the model then holds the row as stored. `mark_as_unread` clears it.
 - `mark_all_as_read` and `delete` act on what the builder has, as `user.read_notifications().delete()`, and return how many rows changed.
 - **Don't bind a `DatabaseNotification` from the route,** as `read(notification: DatabaseNotification)`: route model binding finds anyone's notification by its id, as it does in PHP Laravel. Take the id and go through `user.notifications()`.
 
@@ -276,7 +277,7 @@ laravel notifications:prune --days=7
 ```
 
 - With the `organization` feature and a database for each organization, it prunes the central database, then each organization's. One organization's failure doesn't stop the others: the command names each one that failed and exits with status 1.
-- The scheduler runs it on every server that runs `schedule:run`. Deleting what's gone is harmless, so that's safe.
+- It runs on one server each day, as laravel-organization's purge does, with a cache store all the servers share, such as `CACHE_STORE=database`. With the `memory` store, each server that runs `schedule:run` runs it, which is harmless: what one deletes, the others don't find.
 
 ## Organizations
 
@@ -315,10 +316,11 @@ pub fn isolation() -> DatabasePerOrganization {
 
 - **Sent and read in the current organization:** a request behind `IdentifyOrganization`, a job with `InOrganization`, or `organization.execute(..)`. The route records the organization, so a queued delivery writes in it on the worker, whichever organization the worker served last.
 - **Fails closed:** with no organization current, a member's notifications can't be read or sent, and fail with `NoCurrentOrganization`.
-- **Another organization's members are out of reach.** Each organization numbers its members from 1, and their notifications are in its database alone, so Globex's member 1 never sees Acme's member 1's, by its id or any other way. A member read in Acme and used while Globex is current would be Globex's member 1, so it's refused there with `NotInOrganizationDatabase`, as laravel-organization refuses a query through a model read in another organization. Read members in the organization the code runs in; a job carries their keys.
+- **Another organization's members are out of reach.** Each organization numbers its members from 1, and their notifications are in its database alone, so Globex's member 1 never sees Acme's member 1's, by its id or any other way. A member read in Acme and used while Globex is current would be Globex's member 1, so it's refused there with `NotInOrganizationDatabase`, as laravel-organization refuses a query through a model read in another organization, and so is one read from no database, as one deserialized. Read members in the organization the code runs in; a job carries their keys.
+- **A model read from an organization's database without `IN_ORGANIZATION_DATABASE` is refused,** in every call, with an error that says to add it: its notifications would be central, and every organization's member with its key would share them.
 - **Both tables are `notifications`.** The package picks each query's database itself, so the table isn't one of laravel-organization's organization tables, and its guard doesn't keep the two names apart.
 - **Notifications belong to the notifiable, not to an organization,** as in PHP Laravel: in a shared database, a user's bell shows what they got in every organization. Put the organization in `data` when your pages need to tell them apart.
-- **Exports and purges:** a member's notifications aren't in laravel-organization's `export()`, since the table isn't registered with it. `purge()` drops them with the organization's database.
+- **Exports and purges:** a member's notifications aren't in laravel-organization's `export()`, since the table isn't registered with it. `purge()` drops them with the organization's database. In a shared database, it leaves its members' notifications until `notifications:prune` takes them, and central users' notifications sent from inside it are theirs, kept after it.
 
 ## Test your app
 

@@ -55,11 +55,23 @@ async fn more_than_a_batch_goes(app: Application) {
 }
 
 #[laravel::test(app = app)]
-async fn the_provider_schedules_it_daily(app: Application) {
-    app.command("schedule:list")
-        .await
-        .assert_successful()
-        .assert_output_contains("notifications:prune --days=90");
+async fn the_provider_schedules_it_daily_on_one_server(app: Application) {
+    let list = app.command("schedule:list --json").await;
+    let tasks: Vec<serde_json::Value> =
+        serde_json::from_str(list.assert_successful().output()).unwrap();
+
+    let prune = tasks
+        .iter()
+        .find(|task| {
+            task["command"]
+                .as_str()
+                .unwrap()
+                .contains("notifications:prune")
+        })
+        .unwrap();
+    assert!(prune["command"].as_str().unwrap().contains("--days=90"));
+    assert_eq!(prune["expression"], "0 0 * * *");
+    assert_eq!(prune["on_one_server"], true);
 }
 
 fn pruning_after_30_days() -> Application {

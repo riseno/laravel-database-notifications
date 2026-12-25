@@ -1,7 +1,7 @@
 use laravel::db::Transaction;
 
-/// Users with `laravel new`'s keys, and teams keyed by a UUID: notifiables whose keys aren't all
-/// integers.
+/// Users with `laravel new`'s keys, teams keyed by a UUID and accounts by a handle: notifiables
+/// whose keys aren't all integers.
 pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("users", |table| {
@@ -18,6 +18,11 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.uuid("id").primary();
             table.string("name");
             table.timestamps();
+        })
+        .await?;
+    tx.schema()
+        .create("accounts", |table| {
+            table.string("id").primary();
         })
         .await
 }

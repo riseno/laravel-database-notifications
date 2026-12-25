@@ -40,7 +40,9 @@ pub trait HasDatabaseNotifications: Model {
     ///
     /// With `true`, its notifications are sent and read in the current organization's database,
     /// and fail with `NoCurrentOrganization` when there's none. Add the package's
-    /// [`migrations`](crate::migrations) to the organizations' own.
+    /// [`migrations`](crate::migrations) to the organizations' own. A model read from an
+    /// organization's database with `false` fails every call, as its central notifications would
+    /// be every organization's model with its key's.
     ///
     /// ```no_run
     /// # use laravel::model::model;

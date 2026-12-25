@@ -63,10 +63,12 @@ impl Receives<Database> for Team {
     }
 }
 
-/// A member in each organization's own database, numbered from 1 there.
+/// A member in each organization's own database, numbered from 1 there. It derives `Deserialize`,
+/// as an application's may, for a member that wasn't read from a database.
 #[cfg(feature = "organization")]
 #[laravel_organization::in_organization_database]
 #[model]
+#[derive(serde::Deserialize)]
 pub struct Member {
     pub id: i64,
     pub email: String,
@@ -157,12 +159,18 @@ pub fn configure(provider: DatabaseNotificationsServiceProvider) -> ApplicationB
 /// The app with a database for each organization, the package's table in each.
 #[cfg(feature = "organization")]
 pub fn per_organization() -> ApplicationBuilder {
+    with_databases_per_organization(base())
+}
+
+/// `builder` with a database for each organization, the package's table in each.
+#[cfg(feature = "organization")]
+pub fn with_databases_per_organization(builder: ApplicationBuilder) -> ApplicationBuilder {
     use laravel_organization::{DatabasePerOrganization, OrganizationServiceProvider};
 
     let isolation = DatabasePerOrganization::new()
         .migrations(tenant_migrations())
         .migrations(laravel_database_notifications::migrations());
-    base().with_providers(move |providers| {
+    builder.with_providers(move |providers| {
         providers.add(DatabaseNotificationsServiceProvider::new());
         providers.add(OrganizationServiceProvider::<User>::new().isolation(isolation));
     })
@@ -178,10 +186,15 @@ pub async fn notify_many(app: &Application, user: &User, n: i64) {
 
 /// The settings and migrations every app has, with no provider.
 pub fn base() -> ApplicationBuilder {
+    on(&database_url()).refresh_database()
+}
+
+/// [`base`] on the database `url`, which it doesn't refresh, as each server of a cluster is.
+pub fn on(url: &str) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
-            ("DATABASE_URL", database_url().as_str()),
+            ("DATABASE_URL", url),
             ("QUEUE_CONNECTION", "database"),
             (
                 "APP_KEY",
@@ -192,7 +205,6 @@ pub fn base() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
-        .refresh_database()
 }
 
 static USERS: AtomicU64 = AtomicU64::new(0);
@@ -220,6 +232,15 @@ pub async fn notify(user: &User, invoice_id: i64) {
         .send(InvoicePaid { invoice_id })
         .await
         .unwrap();
+}
+
+/// A new member of `organization`, in its database.
+#[cfg(feature = "organization")]
+pub async fn member(organization: &laravel_organization::Organization, email: &str) -> Member {
+    organization
+        .execute(|| create!(Member { email }))
+        .await
+        .unwrap()
 }
 
 /// A new organization, owned by a new user.

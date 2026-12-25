@@ -85,9 +85,12 @@ impl ServiceProvider for DatabaseNotificationsServiceProvider {
         app.migrations().add(migrations());
         app.commands().add::<Prune>();
         if let Some(days) = self.prune_after_days {
+            // On one server, with a shared cache store, so many don't each reach every
+            // organization's database at midnight...
             app.schedule()
                 .command(format!("notifications:prune --days={days}"))
-                .daily();
+                .daily()
+                .on_one_runner();
         }
     }
 }

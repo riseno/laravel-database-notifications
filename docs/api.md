@@ -6,7 +6,7 @@ Every public item, by type. `N` is any model that implements `HasDatabaseNotific
 
 | Item | What it does |
 | --- | --- |
-| `DatabaseNotificationsServiceProvider::new()` | Registers the `notifications` migration, `notifications:prune`, and its daily schedule for notifications older than 90 days |
+| `DatabaseNotificationsServiceProvider::new()` | Registers the `notifications` migration, `notifications:prune`, and its daily schedule on one server for notifications older than 90 days |
 | `.prune_after_days(days)` | Schedules `notifications:prune --days={days}` daily instead |
 | `.without_pruning()` | Leaves `notifications:prune` unscheduled; it can still be run by hand |
 | `migrations()` | The package's `laravel::db::Migrations`, for laravel-organization's `DatabasePerOrganization::migrations(..)`, so each organization's database has the table |
@@ -39,7 +39,7 @@ The channel's route: the notifiable's morph name (the struct's name in snake cas
 
 | Item | Returns |
 | --- | --- |
-| `Recipient::of(&model)` | The recipient that is `model`. With the `organization` feature and `IN_ORGANIZATION_DATABASE`, it records the current organization, or that there's none, so every call through it fails with `NoCurrentOrganization`, and the connection the model was read from: a call in another organization than the one it was read in fails with `NotInOrganizationDatabase` |
+| `Recipient::of(&model)` | The recipient that is `model`. With the `organization` feature and `IN_ORGANIZATION_DATABASE`, it records the current organization, or that there's none, so every call through it fails with `NoCurrentOrganization`, and the connection the model was read from: a call in another organization than the one it was read in, or through a model read from no database, fails with `NotInOrganizationDatabase`. Without `IN_ORGANIZATION_DATABASE`, a model read from another connection than the central one or its own `#[model(connection)]`, as an organization's, fails every call |
 
 ## `HasDatabaseNotifications`
 
@@ -50,7 +50,7 @@ A model that receives database notifications, with an empty `impl`. Its key may 
 | `notifications()` | [`Notifications`](#notifications): all of them, newest first |
 | `unread_notifications()` | `notifications().unread()` |
 | `read_notifications()` | `notifications().read()` |
-| `IN_ORGANIZATION_DATABASE` | `const bool`, with the `organization` feature: `false` by default, so the notifications are in the central database whatever organization is current. `true` for a model in each organization's own database: its notifications are in the current organization's |
+| `IN_ORGANIZATION_DATABASE` | `const bool`, with the `organization` feature: `false` by default, so the notifications are in the central database whatever organization is current, and a model read from an organization's database fails every call. `true` for a model in each organization's own database: its notifications are in the current organization's |
 
 ### `Notifications`
 
@@ -90,7 +90,7 @@ A `#[model]` of the `notifications` table, `#[non_exhaustive]`.
 | --- | --- |
 | `.is_read()` | `bool` |
 | `.is_unread()` | `bool` |
-| `.mark_as_read()` | Sets `read_at` to now, unless it's set already |
+| `.mark_as_read()` | Sets `read_at` to now, unless it's set already, in the database too, where one statement keeps the first time; then reloads the model. A `404` when the row is gone |
 | `.mark_as_unread()` | Clears `read_at` |
 
 Its writes go to the database it was read from. Route model binding of it, and `DatabaseNotification::find`, find anyone's notification by its id: go through `notifications().find_or_fail(id)` in a route.
@@ -120,8 +120,8 @@ It prints `Notifications pruned: N.` on stderr. With the `organization` feature,
 | --- | --- |
 | `id` | uuid, primary key |
 | `type` | string |
-| `notifiable_type` | string |
-| `notifiable_id` | string |
+| `notifiable_type` | string, `utf8mb4_0900_bin` on MySQL and `utf8mb4_nopad_bin` on MariaDB |
+| `notifiable_id` | string, as `notifiable_type` |
 | `data` | json |
 | `read_at` | timestamp, nullable |
 | `created_at`, `updated_at` | timestamps |

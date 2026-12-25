@@ -4,11 +4,20 @@
 mod common;
 
 use common::{InvoicePaid, app, notify, notify_many, team, user};
+use laravel::model::{create, model};
 use laravel::notification;
 use laravel::testing::prelude::*;
-use laravel::time::ToSpan;
+use laravel::time::{Timestamp, ToSpan};
 use laravel_database_notifications::prelude::*;
 use serde_json::json;
+
+/// A notifiable keyed by a handle its owner picks.
+#[model]
+pub struct Account {
+    pub id: String,
+}
+
+impl HasDatabaseNotifications for Account {}
 
 /// `user`'s notifications' invoice ids, newest first.
 async fn invoices(notifications: laravel_database_notifications::Notifications) -> Vec<i64> {
@@ -68,14 +77,7 @@ async fn marking_read_twice_keeps_the_first_time(app: Application) {
 
     let mut notification = taylor.notifications().first().await.unwrap().unwrap();
     notification.mark_as_read().await.unwrap();
-    // As stored: the database keeps microseconds, and `laravel::now()` has nanoseconds on Linux...
-    let read_at = taylor
-        .notifications()
-        .first()
-        .await
-        .unwrap()
-        .unwrap()
-        .read_at;
+    let read_at = notification.read_at;
     app.travel(1.hours());
     notification.mark_as_read().await.unwrap();
 
@@ -167,4 +169,80 @@ async fn a_page_of_them(app: Application) {
         .map(|notification| notification.data["invoice_id"].as_i64().unwrap())
         .collect();
     assert_eq!(ids, [3, 2]);
+}
+
+#[laravel::test(app = app)]
+async fn the_read_time_is_the_one_stored(app: Application) {
+    let taylor = user("Taylor").await;
+    notify(&taylor, 1).await;
+    // A clock with nanoseconds, as Linux's is...
+    app.travel_to(
+        "2027-01-04T09:00:00.123456789Z"
+            .parse::<Timestamp>()
+            .unwrap(),
+    );
+
+    let mut notification = taylor.notifications().first().await.unwrap().unwrap();
+    notification.mark_as_read().await.unwrap();
+
+    let stored = taylor.notifications().first().await.unwrap().unwrap();
+    assert_eq!(notification.read_at, stored.read_at);
+    assert_eq!(notification.updated_at, stored.updated_at);
+}
+
+#[laravel::test(app = app)]
+async fn a_stale_copy_keeps_the_first_read_time(app: Application) {
+    let taylor = user("Taylor").await;
+    notify(&taylor, 1).await;
+    let mut first = taylor.notifications().first().await.unwrap().unwrap();
+    let mut stale = first.clone();
+
+    first.mark_as_read().await.unwrap();
+    app.travel(1.hours());
+    stale.mark_as_read().await.unwrap();
+
+    let stored = taylor.notifications().first().await.unwrap().unwrap();
+    assert_eq!(stored.read_at, first.read_at);
+    assert_eq!(stale.read_at, first.read_at);
+}
+
+#[laravel::test(app = app)]
+async fn a_text_key_matches_itself_alone() {
+    let alice = create!(Account { id: "alice" }).await.unwrap();
+    // As accounts with these handles would be, in a table that tells them apart...
+    for handle in ["Alice", "ALICE", "alicé", "alice "] {
+        create!(DatabaseNotification {
+            kind: "invoice-paid",
+            notifiable_type: "account",
+            notifiable_id: handle,
+            data: json!({}),
+        })
+        .await
+        .unwrap();
+    }
+
+    assert_eq!(alice.notifications().count().await.unwrap(), 0);
+    assert_eq!(alice.notifications().mark_all_as_read().await.unwrap(), 0);
+}
+
+#[laravel::test(app = app)]
+async fn a_limited_change_touches_only_its_own(app: Application) {
+    let (taylor, dana) = (user("Taylor").await, user("Dana").await);
+    notify(&dana, 1).await;
+    app.travel(1.minutes());
+    notify_many(&app, &taylor, 3).await;
+
+    assert_eq!(
+        taylor
+            .notifications()
+            .limit(2)
+            .mark_all_as_read()
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(invoices(taylor.unread_notifications()).await, [1]);
+    assert_eq!(taylor.notifications().limit(2).delete().await.unwrap(), 2);
+    assert_eq!(invoices(taylor.notifications()).await, [1]);
+    assert_eq!(dana.unread_notifications().count().await.unwrap(), 1);
 }

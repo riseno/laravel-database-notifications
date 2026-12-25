@@ -5,24 +5,17 @@
 
 mod common;
 
-use common::{InvoicePaid, Member, app, notify, organization, per_organization, user};
-use laravel::model::create;
+use common::{InvoicePaid, Member, app, member, notify, organization, per_organization, user};
+use laravel::model::model;
 use laravel::notification;
+use laravel::notification::Receives;
 use laravel::testing::prelude::*;
 use laravel::time::ToSpan;
 use laravel_database_notifications::prelude::*;
-use laravel_organization::{Error, Organization};
+use laravel_organization::Error;
 
 fn per_organization_app() -> Application {
     per_organization().create()
-}
-
-/// A new member of `organization`, in its database.
-async fn member(organization: &Organization, email: &str) -> Member {
-    organization
-        .execute(|| create!(Member { email }))
-        .await
-        .unwrap()
 }
 
 /// How many notifications the default connection has, of anyone.
@@ -276,4 +269,141 @@ async fn a_member_read_in_another_organization_is_refused_there() {
         acme.execute(|| ada.notifications().count()).await.unwrap(),
         0
     );
+}
+
+/// `Member`'s table, by a model that leaves out `IN_ORGANIZATION_DATABASE`, as an application's
+/// member model may.
+#[laravel_organization::in_organization_database]
+#[model(table = "members")]
+pub struct Forgetful {
+    pub id: i64,
+    pub email: String,
+}
+
+impl HasDatabaseNotifications for Forgetful {}
+
+impl Receives<Database> for Forgetful {
+    fn route(&self) -> Option<Recipient> {
+        Some(Recipient::of(self))
+    }
+}
+
+struct Welcome;
+
+#[notification]
+impl Welcome {
+    #[via(Database)]
+    fn database(&self, _member: &Forgetful) -> DatabaseMessage {
+        DatabaseMessage::new("welcome", serde_json::json!({}))
+    }
+}
+
+#[laravel::test(app = per_organization_app)]
+async fn a_model_read_in_an_organizations_database_without_the_const_is_refused() {
+    let (acme, globex) = (organization("Acme").await, organization("Globex").await);
+    member(&acme, "ada@acme.test").await;
+    member(&globex, "grace@globex.test").await;
+    let ada = acme.execute(|| Forgetful::find_or_fail(1)).await.unwrap();
+    let grace = globex.execute(|| Forgetful::find_or_fail(1)).await.unwrap();
+
+    // Central notifications of member 1 would be every organization's member 1's...
+    let sent = acme.execute(|| notification::to(&ada).send(Welcome)).await;
+    let error = sent.unwrap_err().to_string();
+    assert!(error.contains("IN_ORGANIZATION_DATABASE"), "{error}");
+    let read = globex.execute(|| grace.notifications().count()).await;
+    assert!(read.is_err());
+    assert_eq!(rows().await, 0);
+}
+
+#[laravel::test(app = per_organization_app)]
+async fn a_member_that_wasnt_read_from_a_database_is_refused() {
+    let (acme, globex) = (organization("Acme").await, organization("Globex").await);
+    let ada = member(&acme, "ada@acme.test").await;
+    let grace = member(&globex, "grace@globex.test").await;
+    globex
+        .execute(|| notification::to(&grace).send(InvoicePaid { invoice_id: 1 }))
+        .await
+        .unwrap();
+    // As a cache or an application's own payload would carry Acme's member 1...
+    let carried: Member = serde_json::from_value(serde_json::to_value(&ada).unwrap()).unwrap();
+
+    let read = globex.execute(|| carried.notifications().count()).await;
+    assert!(matches!(
+        read.unwrap_err().downcast_ref::<Error>(),
+        Some(Error::NotInOrganizationDatabase { .. })
+    ));
+    let marked = globex
+        .execute(|| carried.notifications().mark_all_as_read())
+        .await;
+    assert!(marked.is_err());
+    assert_eq!(
+        globex
+            .execute(|| grace.unread_notifications().count())
+            .await
+            .unwrap(),
+        1
+    );
+}
+
+#[laravel::test(app = per_organization_app)]
+async fn a_delivery_for_a_purged_organization_reaches_no_other(app: Application) {
+    laravel::storage::fake("local").unwrap();
+    let acme = organization("Acme").await;
+    let ada = member(&acme, "ada@acme.test").await;
+    acme.execute(|| notification::to(&ada).queue(InvoicePaid { invoice_id: 1 }))
+        .await
+        .unwrap();
+    acme.clone().purge().await.unwrap();
+
+    // The next organization takes a new key, so its member 1 isn't Ada...
+    let initech = organization("Initech").await;
+    assert_ne!(initech.id, acme.id);
+    let peter = member(&initech, "peter@initech.test").await;
+    app.command("queue:work --stop-when-empty")
+        .await
+        .assert_successful();
+    assert_eq!(
+        initech
+            .execute(|| peter.notifications().count())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+fn row_level_security_app() -> Application {
+    common::base()
+        .with_providers(|providers| {
+            providers.add(DatabaseNotificationsServiceProvider::new());
+            providers.add(
+                laravel_organization::OrganizationServiceProvider::<common::User>::new()
+                    .row_level_security(),
+            );
+        })
+        .create()
+}
+
+#[laravel::test(app = row_level_security_app)]
+async fn with_row_level_security_a_users_bell_and_prune_still_work(app: Application) {
+    let (acme, globex) = (organization("Acme").await, organization("Globex").await);
+    let taylor = user("Taylor").await;
+    acme.execute(|| async {
+        notify(&taylor, 1).await;
+        Ok(())
+    })
+    .await
+    .unwrap();
+
+    let mut theirs = globex
+        .execute(|| taylor.notifications().first())
+        .await
+        .unwrap()
+        .unwrap();
+    globex.execute(|| theirs.mark_as_read()).await.unwrap();
+    assert_eq!(taylor.read_notifications().count().await.unwrap(), 1);
+    app.travel(91.days());
+    app.command("notifications:prune")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Notifications pruned: 1.");
 }

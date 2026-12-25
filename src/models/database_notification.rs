@@ -1,4 +1,5 @@
-use laravel::model::model;
+use laravel::db;
+use laravel::model::{Model, model};
 use laravel::str::Uuid;
 use laravel::time::Timestamp;
 use serde_json::Value;
@@ -52,7 +53,8 @@ impl DatabaseNotification {
         self.read_at.is_none()
     }
 
-    /// Mark it read now, unless it's read already.
+    /// Mark it read now, unless it's read already: the first time it was read stands, whichever
+    /// server marked it, and the model then holds the row as stored.
     ///
     /// ```no_run
     /// # async fn example(mut notification: laravel_database_notifications::DatabaseNotification) -> laravel::Result<()> {
@@ -63,12 +65,26 @@ impl DatabaseNotification {
     ///
     /// # Errors
     ///
-    /// When the database can't be written.
+    /// When the database can't be written, and a `404` when the notification is gone.
     pub async fn mark_as_read(&mut self) -> laravel::Result<()> {
-        if self.is_unread() {
-            self.update().read_at(laravel::now()).await?;
+        if self.is_read() {
+            return Ok(());
         }
-        Ok(())
+        // Only while it's unread, on the database it was read from, so another server's or a
+        // fresher copy's time stays...
+        let unread = Self::id.eq(self.id) & Self::read_at.is_null();
+        let mark = async move {
+            Self::query()
+                .filter(unread)
+                .update()
+                .read_at(laravel::now())
+                .await
+        };
+        match self.__connection().name() {
+            Some(connection) => db::using_connection(connection, mark).await?,
+            None => mark.await?,
+        };
+        self.refresh().await
     }
 
     /// Mark it unread again.
