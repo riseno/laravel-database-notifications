@@ -11,7 +11,6 @@ homepage = "https://packages.atomesh.io/packages/laravel-database-notifications"
 keywords = ["laravel", "notifications", "database", "inertia", "multi-tenancy"]
 categories = ["web-programming", "database"]
 exclude = [".env", "*.sqlite*"]
-publish = false
 
 [package.metadata.docs.rs]
 # The model needs a database driver to build.

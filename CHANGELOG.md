@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-Unreleased. The first version, for `laravel-rust` 0.5.0 and, with the `organization` feature, laravel-organization 0.5.1, on SQLite, PostgreSQL and MySQL. The [README](README.md) shows each part and [docs/api.md](docs/api.md) lists every item.
+Released on 2026-12-25. The first version, for `laravel-rust` 0.5.0 and, with the `organization` feature, laravel-organization 0.5.1, on SQLite, PostgreSQL and MySQL. The [README](README.md) shows each part and [docs/api.md](docs/api.md) lists every item.
 
 - The `database` notification channel: a `#[via(Database)]` method returning `DatabaseMessage::new(type, data)`, sent now or from the queue, with the type checked in the sending code by an error that names the line that built the message.
 - The `notifications` table, PHP Laravel's with the notifiable's key as text, for any model and any key.
