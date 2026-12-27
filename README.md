@@ -55,12 +55,12 @@ Every type, method, column and command is in the [reference](docs/api.md).
 
 ## Install
 
-Requirements: Rust 1.99, `laravel-rust` 0.5.0 with a database driver, and for the `organization` feature, laravel-organization 0.5.1.
+Requirements: Rust 1.99, `laravel-rust` 0.7.0 with a database driver, and for the `organization` feature, laravel-organization 0.6. For `laravel-rust` 0.5, use laravel-database-notifications 0.1.x.
 
 ```toml
 [dependencies]
-laravel-database-notifications = "0.1"
-# laravel-database-notifications = { version = "0.1", features = ["organization", "inertia"] }
+laravel-database-notifications = "0.2"
+# laravel-database-notifications = { version = "0.2", features = ["organization", "inertia"] }
 ```
 
 Register the provider in `src/app.rs`, and run `migrate` for the `notifications` table:

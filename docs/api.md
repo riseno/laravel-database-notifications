@@ -135,7 +135,7 @@ Indexes: `(notifiable_type, notifiable_id, read_at)` and `(created_at)`.
 
 | Feature | Adds |
 | --- | --- |
-| `organization` | laravel-organization 0.5.1: `IN_ORGANIZATION_DATABASE`, central calls from inside an organization, and pruning each organization's database |
+| `organization` | laravel-organization 0.6: `IN_ORGANIZATION_DATABASE`, central calls from inside an organization, and pruning each organization's database |
 | `inertia` | `laravel/inertia`: the `inertia` module |
 
 ## Testing the crate
