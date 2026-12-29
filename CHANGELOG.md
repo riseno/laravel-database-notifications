@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+Released on 2026-12-29.
+
 `Notifications::page(n)` picks the page `paginate` reads, for code that has the number itself, such as a server function. Without it, `paginate` reads the request's `page` as before. No migrations.
 
 ### Upgrading
