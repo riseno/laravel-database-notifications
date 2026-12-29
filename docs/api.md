@@ -61,12 +61,13 @@ A builder over one notifiable's notifications, newest first: `created_at`, then 
 | `.unread()` | Only those with no `read_at` |
 | `.read()` | Only those with a `read_at` |
 | `.limit(n)` | At most `n`, the newest |
+| `.page(n)` | Which page `paginate` reads, from 1 (`0` is 1), in place of the request's `page` |
 | `.get()` | `Vec<DatabaseNotification>` |
 | `.first()` | `Option<DatabaseNotification>`: the newest |
 | `.count()` | `u64`, whatever the limit |
 | `.find(id)` | `Option<DatabaseNotification>`, if it's one of these |
 | `.find_or_fail(id)` | `DatabaseNotification`, or a `404` unless it's one of these: where a route that takes an id starts |
-| `.paginate(per_page)` | `laravel::pagination::Paginator<DatabaseNotification>`, from the request's `page` |
+| `.paginate(per_page)` | `laravel::pagination::Paginator<DatabaseNotification>`, page `.page(n)`, else the request's `page` |
 | `.mark_all_as_read()` | `u64`: sets `read_at` to now on those that were unread, up to the limit, and counts them |
 | `.delete()` | `u64`: deletes them, up to the limit, and counts them |
 

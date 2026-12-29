@@ -265,3 +265,46 @@ async fn a_limited_change_touches_only_its_own(app: Application) {
     assert_eq!(invoices(taylor.notifications()).await, [1]);
     assert_eq!(dana.unread_notifications().count().await.unwrap(), 1);
 }
+
+/// `page` picks the page where there's no request's `page` to read, such as in a server function.
+#[laravel::test(app = app)]
+async fn a_page_is_picked_by_number(app: Application) {
+    let (taylor, dana) = (user("Taylor").await, user("Dana").await);
+    notify_many(&app, &taylor, 5).await;
+    notify(&dana, 9).await;
+    let numbers = |page: &laravel::pagination::Paginator<DatabaseNotification>| {
+        page.items()
+            .iter()
+            .map(|notification| notification.data["invoice_id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let first = taylor.notifications().page(1).paginate(2).await.unwrap();
+    assert_eq!(numbers(&first), [5, 4]);
+    assert_eq!((first.current_page(), first.total()), (1, 5));
+
+    // The last page holds what's left..
+    let last = taylor.notifications().page(3).paginate(2).await.unwrap();
+    assert_eq!(numbers(&last), [1]);
+    assert_eq!((last.current_page(), last.last_page()), (3, 3));
+    assert!(!last.has_more_pages());
+
+    // ..past it there's nothing, not even another's, and page 0 is the first.
+    let past = taylor.notifications().page(4).paginate(2).await.unwrap();
+    assert!(past.items().is_empty());
+    assert_eq!((past.current_page(), past.total()), (4, 5));
+    let zeroth = taylor.notifications().page(0).paginate(2).await.unwrap();
+    assert_eq!(zeroth.current_page(), 1);
+
+    // Read or unread holds on every page.
+    let mut newest = taylor.notifications().first().await.unwrap().unwrap();
+    newest.mark_as_read().await.unwrap();
+    let unread = taylor
+        .unread_notifications()
+        .page(2)
+        .paginate(3)
+        .await
+        .unwrap();
+    assert_eq!(numbers(&unread), [1]);
+    assert_eq!(unread.total(), 4);
+}

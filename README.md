@@ -59,8 +59,8 @@ Requirements: Rust 1.99, `laravel-rust` 0.7.0 with a database driver, and for th
 
 ```toml
 [dependencies]
-laravel-database-notifications = "0.2"
-# laravel-database-notifications = { version = "0.2", features = ["organization", "inertia"] }
+laravel-database-notifications = "0.3"
+# laravel-database-notifications = { version = "0.3", features = ["organization", "inertia"] }
 ```
 
 Register the provider in `src/app.rs`, and run `migrate` for the `notifications` table:
@@ -149,6 +149,7 @@ let latest = user.notifications().limit(12).get().await?;  // Vec<DatabaseNotifi
 let unread = user.unread_notifications().count().await?;
 let read = user.read_notifications().get().await?;
 let page = user.notifications().paginate(20).await?;      // from the request's `page`
+let third = user.notifications().page(3).paginate(20).await?; // or a number you have
 let newest = user.notifications().first().await?;
 
 for notification in &latest {

@@ -75,6 +75,7 @@ pub trait HasDatabaseNotifications: Model {
             recipient: Recipient::of(self),
             read: None,
             limit: None,
+            page: None,
         }
     }
 
@@ -117,6 +118,7 @@ pub struct Notifications {
     recipient: Recipient,
     read: Option<bool>,
     limit: Option<u64>,
+    page: Option<u64>,
 }
 
 impl Notifications {
@@ -135,6 +137,20 @@ impl Notifications {
     /// At most `count` of them, the newest.
     pub fn limit(mut self, count: u64) -> Self {
         self.limit = Some(count);
+        self
+    }
+
+    /// Which page [`paginate`](Self::paginate) reads, from 1, in place of the request's `page`:
+    /// for code that has the number itself, such as a server function or a job.
+    ///
+    /// ```no_run
+    /// # use laravel_database_notifications::HasDatabaseNotifications;
+    /// # async fn example(user: impl HasDatabaseNotifications) -> laravel::Result<()> {
+    /// let third = user.notifications().page(3).paginate(20).await?;
+    /// # Ok(()) }
+    /// ```
+    pub fn page(mut self, page: u64) -> Self {
+        self.page = Some(page);
         self
     }
 
@@ -188,14 +204,21 @@ impl Notifications {
             .await
     }
 
-    /// A page of `per_page` of them, from the request's `page` parameter.
+    /// A page of `per_page` of them: the one [`page`](Self::page) names, else the request's `page`
+    /// parameter's.
     ///
     /// # Errors
     ///
     /// As [`get`](Self::get)'s.
     pub async fn paginate(self, per_page: u64) -> laravel::Result<Paginator<DatabaseNotification>> {
         self.recipient
-            .within(|| self.ordered().paginate(per_page))
+            .within(|| {
+                let paginate = self.ordered().paginate(per_page);
+                match self.page {
+                    Some(number) => paginate.page(number),
+                    None => paginate,
+                }
+            })
             .await
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "laravel-database-notifications"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Database notifications for Laravel Rust: the `database` notification channel, a notifications table with read and unread, mark as read, pruning and an Inertia prop for the bell, in a shared database or in each laravel-organization organization's own."
